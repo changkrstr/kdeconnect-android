@@ -6,6 +6,7 @@ local.properties
 /gen/
 /bin/
 /build/
+/dist/
 /target/
 /classes/
 *.iml

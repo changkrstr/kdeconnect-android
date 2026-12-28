@@ -27,6 +27,9 @@ import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.preference.EditTextPreference
 import androidx.preference.ListPreference
 import androidx.preference.Preference
@@ -36,6 +39,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import org.kde.kdeconnect.BackgroundService
 import org.kde.kdeconnect.extensions.setupBottomPadding
@@ -44,6 +48,8 @@ import org.kde.kdeconnect.helpers.CreateFileResultContract
 import org.kde.kdeconnect.helpers.DeviceHelper
 import org.kde.kdeconnect.helpers.DeviceHelper.getDeviceName
 import org.kde.kdeconnect.helpers.NotificationHelper
+import org.kde.kdeconnect.tailscale.TailscaleManager
+import org.kde.kdeconnect.tailscale.TailscaleManager.TailscaleUiState
 import org.kde.kdeconnect.ui.ThemeUtil.applyTheme
 import org.kde.kdeconnect_tp.BuildConfig
 import org.kde.kdeconnect_tp.R
@@ -66,6 +72,7 @@ class SettingsFragment : PreferenceFragmentCompat() {
             themePref(context),
             persistentNotificationPref(context),
             trustedNetworkPref(context),
+            tailscalePref(context),
             devicesByIpPref(context),
             bluetoothSupportPref(context),
             exportLogsPref(context),
@@ -78,6 +85,13 @@ class SettingsFragment : PreferenceFragmentCompat() {
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         listView.setupBottomPadding()
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                TailscaleManager.state.collect { state ->
+                    updateTailscaleSummary(state)
+                }
+            }
+        }
     }
 
     override fun onDestroyView() {
@@ -188,6 +202,32 @@ class SettingsFragment : PreferenceFragmentCompat() {
 
     private lateinit var devicesByIpPref : Preference
 
+    private lateinit var tailscalePreference: Preference
+
+    private fun tailscalePref(context: Context) = Preference(context).apply {
+        tailscalePreference = this
+        isPersistent = false
+        key = KEY_TAILSCALE
+        setTitle(R.string.tailscale_settings_title)
+        updateTailscaleSummary(TailscaleManager.state.value)
+        onPreferenceClickListener = Preference.OnPreferenceClickListener {
+            startActivity(Intent(context, TailscaleSettingsActivity::class.java))
+            true
+        }
+    }
+
+    private fun updateTailscaleSummary(state: TailscaleUiState = TailscaleManager.state.value) {
+        if (!::tailscalePreference.isInitialized) return
+        tailscalePreference.summary = when (state.phase) {
+            TailscaleManager.Phase.Connected -> getString(
+                R.string.tailscale_settings_summary_connected,
+                state.tailnetIp.ifBlank { state.selfHostname }
+            )
+            TailscaleManager.Phase.Connecting -> getString(R.string.tailscale_settings_summary_connecting)
+            else -> getString(R.string.tailscale_settings_summary_not_connected)
+        }
+    }
+
     val activityLauncherWithNetworkRefresh = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         context?.let { BackgroundService.ForceRefreshConnections(it) }
     }
@@ -288,5 +328,6 @@ class SettingsFragment : PreferenceFragmentCompat() {
     companion object {
         const val KEY_BLUETOOTH_ENABLED: String = "bluetooth_enabled"
         const val KEY_APP_THEME: String = "theme_pref"
+        const val KEY_TAILSCALE: String = "tailscale_settings"
     }
 }

@@ -28,6 +28,9 @@ plugins {
 }
 
 val licenseResDir = "$projectDir/build/dependency-license-res"
+val splitAbiBuild = providers.gradleProperty("splitAbis").orNull?.toBoolean() == true
+val useDebugSigning = providers.gradleProperty("useDebugSigning").orNull?.toBoolean() == true
+val releaseKeystorePath = System.getenv("KDE_CONNECT_KEYSTORE").orEmpty()
 
 kotlin {
     compilerOptions {
@@ -45,6 +48,11 @@ android {
         versionCode = 13708
         versionName = "1.37.8"
         proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        if (splitAbiBuild) {
+            ndk {
+                abiFilters += listOf("arm64-v8a", "x86_64")
+            }
+        }
     }
     buildFeatures {
         viewBinding = true
@@ -80,6 +88,24 @@ android {
             keyAlias = "androiddebugkey"
             keyPassword = "android"
         }
+        if (releaseKeystorePath.isNotBlank()) {
+            create("release") {
+                storeFile = file(releaseKeystorePath)
+                storePassword = System.getenv("KDE_CONNECT_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("KDE_CONNECT_KEY_ALIAS")
+                keyPassword = System.getenv("KDE_CONNECT_KEY_PASSWORD")
+            }
+        }
+    }
+    if (splitAbiBuild) {
+        splits {
+            abi {
+                isEnable = true
+                reset()
+                include("arm64-v8a", "x86_64")
+                isUniversalApk = true
+            }
+        }
     }
     buildTypes {
         getByName("debug") {
@@ -92,6 +118,12 @@ android {
         getByName("release") {
             isMinifyEnabled = true
             isShrinkResources = true
+            val releaseSigning = signingConfigs.findByName("release")
+            if (releaseSigning != null) {
+                signingConfig = releaseSigning
+            } else if (useDebugSigning) {
+                signingConfig = signingConfigs.getByName("debug")
+            }
         }
     }
     lint {
@@ -256,6 +288,10 @@ androidComponents {
 }
 
 dependencies {
+    // In-process Tailscale node used by the LAN transport. Built from
+    // tailscale-bridge/ with gomobile; see that directory's README.
+    implementation(files("libs/tailscale-bridge.aar"))
+
     // It has a bug that causes a crash when using PosixFilePermission and minSdk < 26.
     // It has been used in SSHD Core.
     // We have taken a workaround to fix it.

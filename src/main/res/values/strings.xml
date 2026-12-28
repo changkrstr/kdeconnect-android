@@ -673,4 +673,38 @@ SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted
     <string name="pref_mpris_volume_control_summary">Control the connected device\'s media volume using this phone\'s hardware buttons</string>
 
     <string name="pref_notification_screen_off_key" translatable="false">pref_notification_screen_off</string>
+
+    <string name="tailscale_settings_title">Tailscale</string>
+    <string name="tailscale_settings_summary_not_connected">Not connected</string>
+    <string name="tailscale_settings_summary_connected">Connected · %1$s</string>
+    <string name="tailscale_settings_summary_connecting">Connecting…</string>
+    <string name="tailscale_device_name">Device name in tailnet</string>
+    <string name="tailscale_device_name_hint">e.g. my-phone</string>
+    <string name="tailscale_device_name_help">This name appears in your tailnet\'s device list.</string>
+    <string name="tailscale_auth_key">Tailscale auth key</string>
+    <string name="tailscale_auth_key_hint">tskey-auth-…</string>
+    <string name="tailscale_auth_key_help">Used for this connection only; never saved or logged. After signing in, leave it blank when updating the device name.</string>
+    <string name="tailscale_save_and_connect">Save and connect</string>
+    <string name="tailscale_status_title">Tailnet status</string>
+    <string name="tailscale_status_not_configured">Not connected</string>
+    <string name="tailscale_status_not_configured_detail">Enter a device name and auth key, then save to join your tailnet.</string>
+    <string name="tailscale_status_connecting">Connecting…</string>
+    <string name="tailscale_status_connecting_detail">Signing in and joining your tailnet.</string>
+    <string name="tailscale_status_connected">Connected to tailnet</string>
+    <string name="tailscale_status_needs_login">Tailscale sign-in required</string>
+    <string name="tailscale_status_needs_login_detail">The auth key may be invalid, expired, or already used. Enter a new auth key and save again.</string>
+    <string name="tailscale_status_needs_machine_auth">Device approval required</string>
+    <string name="tailscale_status_needs_machine_auth_detail">Approve this device in the Tailscale admin console, then save again.</string>
+    <string name="tailscale_status_error">Could not connect</string>
+    <string name="tailscale_status_error_detail">Check your network and configuration, then try again.</string>
+    <string name="tailscale_status_disconnected">Disconnected</string>
+    <string name="tailscale_status_disconnected_detail">Save the settings to reconnect.</string>
+    <string name="tailscale_tailnet_ip">Tailnet IP: %1$s</string>
+    <string name="tailscale_status_device">Tailnet device name: %1$s</string>
+    <string name="tailscale_about_title">About built-in Tailscale</string>
+    <string name="tailscale_about">The built-in Tailscale node runs inside KDE Connect and does not take over the system VPN. After it connects, add a tailnet device\'s IP address under “Add devices by IP” to pair with it.</string>
+    <string name="tailscale_error_device_name">Use 1–63 letters, digits or hyphens; the name cannot start or end with a hyphen.</string>
+    <string name="tailscale_error_auth_key">Enter a Tailscale auth key beginning with tskey-auth-.</string>
+    <string name="tailscale_auth_key_required">Enter an auth key for the first connection or to sign in again.</string>
+    <string name="tailscale_error_not_initialized">Tailscale is not initialized yet. Reopen the settings and try again.</string>
 </resources>

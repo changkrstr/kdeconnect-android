@@ -38,6 +38,7 @@ import org.kde.kdeconnect.helpers.TrustedNetworkHelper
 import org.kde.kdeconnect.helpers.isPrivateAddress
 import org.kde.kdeconnect.helpers.readLineBounded
 import org.kde.kdeconnect.helpers.security.SslHelper
+import org.kde.kdeconnect.tailscale.TailscaleManager
 import org.kde.kdeconnect.ui.CustomDevicesActivity
 import java.io.IOException
 import java.net.DatagramPacket
@@ -74,6 +75,9 @@ class LanLinkProvider(private val context: Context) : BaseLinkProvider() {
     private val customDeviceListener = OnSharedPreferenceChangeListener { _, key ->
         if (key == CustomDevicesActivity.KEY_CUSTOM_DEVICE_LIST_PREFERENCE) {
             updateCustomDevicesList()
+            ThreadHelper.runOnNewThread {
+                broadcastUdpIdentityPacket(null)
+            }
         }
     }
 
@@ -107,7 +111,10 @@ class LanLinkProvider(private val context: Context) : BaseLinkProvider() {
         }
     }
 
-    fun unserializeReceivedIdentityPacket(message: String): Pair<NetworkPacket, Boolean>? {
+    fun unserializeReceivedIdentityPacket(
+        message: String,
+        trustedTransport: Boolean = false
+    ): Pair<NetworkPacket, Boolean>? {
         val identityPacket: NetworkPacket?
         try {
             identityPacket = NetworkPacket.unserialize(message)
@@ -134,7 +141,7 @@ class LanLinkProvider(private val context: Context) : BaseLinkProvider() {
         }
 
         val deviceTrusted = TrustedDevices.isTrustedDevice(context, deviceId)
-        if (!deviceTrusted && !TrustedNetworkHelper.isTrustedNetwork(context)) {
+        if (!deviceTrusted && !trustedTransport && !TrustedNetworkHelper.isTrustedNetwork(context)) {
             Log.i("KDE/LanLinkProvider", "Ignoring identity packet because the device is not trusted and I'm not on a trusted network.")
             return null
         }
@@ -159,6 +166,7 @@ class LanLinkProvider(private val context: Context) : BaseLinkProvider() {
             socket.closeSafe()
             return
         }
+        val tailnetRelay = TailscaleManager.isTailnetRelayAddress(address)
 
         val message = try {
             // We don't use a BufferedInputStream on purpose, since BufferedReader reads ahead and would require
@@ -172,7 +180,7 @@ class LanLinkProvider(private val context: Context) : BaseLinkProvider() {
             return
         }
 
-        val (identityPacket, deviceTrusted)  = unserializeReceivedIdentityPacket(message) ?: run {
+        val (identityPacket, deviceTrusted)  = unserializeReceivedIdentityPacket(message, tailnetRelay) ?: run {
             socket.closeSafe()
             return
         }
@@ -227,7 +235,7 @@ class LanLinkProvider(private val context: Context) : BaseLinkProvider() {
 
     //I've received their broadcast and should connect to their TCP socket and send my identity.
     @WorkerThread
-    private fun udpPacketReceived(packet: DatagramPacket) {
+    private fun udpPacketReceived(packet: DatagramPacket, trustedTransport: Boolean = false) {
         val address = packet.address
 
         if (rateLimitByIp(address)) {
@@ -242,7 +250,7 @@ class LanLinkProvider(private val context: Context) : BaseLinkProvider() {
 
         val message = String(packet.data, 0, packet.length, Charsets.UTF_8)
 
-        val (identityPacket, deviceTrusted) = unserializeReceivedIdentityPacket(message)
+        val (identityPacket, deviceTrusted) = unserializeReceivedIdentityPacket(message, trustedTransport)
             ?: return
 
         Log.i("KDE/LanLinkProvider", "Broadcast identity packet received from ${identityPacket.getString("deviceName")}")
@@ -255,7 +263,7 @@ class LanLinkProvider(private val context: Context) : BaseLinkProvider() {
 
         var socket: Socket? = null
         try {
-            socket = SocketFactory.getDefault().createSocket(address, tcpPort)
+            socket = openOutboundSocket(address, tcpPort)
             configureSocket(socket)
 
             val myDeviceInfo = DeviceHelper.getDeviceInfo(context)
@@ -277,6 +285,32 @@ class LanLinkProvider(private val context: Context) : BaseLinkProvider() {
             Log.e("LanLinkProvider", "Exception receiving incoming UDP connection", e)
         } finally {
             socket?.closeSafe()
+        }
+    }
+
+    /**
+     * A UDP identity packet arrived on this node's tailnet address. It has
+     * already been authenticated by Tailscale, so it is treated as a trusted
+     * transport just like the original UDP datagram on a trusted LAN. Run it on
+     * a worker because opening the TCP socket and the TLS handshake can block.
+     */
+    fun handleTailnetDatagram(sender: InetAddress, data: ByteArray) {
+        val packet = DatagramPacket(data, data.size, sender, UDP_PORT)
+        ThreadHelper.runOnNewThread {
+            try {
+                udpPacketReceived(packet, trustedTransport = true)
+            } catch (e: Exception) {
+                Log.e("LanLinkProvider", "Exception handling a tailnet UDP identity packet", e)
+            }
+        }
+    }
+
+    @Throws(IOException::class)
+    private fun openOutboundSocket(address: InetAddress, tcpPort: Int): Socket {
+        return if (TailscaleManager.shouldRelay(address)) {
+            TailscaleManager.openTcpSocket(address, tcpPort)
+        } else {
+            SocketFactory.getDefault().createSocket(address, tcpPort)
         }
     }
 
@@ -508,9 +542,23 @@ class LanLinkProvider(private val context: Context) : BaseLinkProvider() {
     }
 
     private fun broadcastUdpIdentityPacket(network: Network?) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED) {
-            Log.w("LanLinkProvider", "Will not UDP broadcast, missing ACCESS_LOCAL_NETWORK permission")
+        updateCustomDevicesList()
+        val customAddresses = customDeviceAddresses
+        val hasLocalNetworkPermission =
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.CINNAMON_BUN ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED
+        if (!hasLocalNetworkPermission) {
+            // The Android 17+ local-network permission must not block the
+            // explicitly configured tailnet route: that traffic is carried by
+            // KDE Connect's own in-process Tailscale node, not by LAN sockets.
+            val tailnetAddresses = customAddresses.filter { TailscaleManager.shouldRelay(it) }
+            if (tailnetAddresses.isNotEmpty()) {
+                ThreadHelper.runOnNewThread {
+                    sendUdpIdentityPacket(tailnetAddresses, network)
+                }
+            } else {
+                Log.w("LanLinkProvider", "Will not UDP broadcast, missing ACCESS_LOCAL_NETWORK permission")
+            }
             return
         }
         ThreadHelper.runOnNewThread {
@@ -520,8 +568,7 @@ class LanLinkProvider(private val context: Context) : BaseLinkProvider() {
             } else {
                 Log.i("LanLinkProvider", "Current network isn't trusted, not broadcasting")
             }
-            updateCustomDevicesList()
-            ipList.addAll(customDeviceAddresses)
+            ipList.addAll(customAddresses)
             if (ipList.isNotEmpty()) {
                 sendUdpIdentityPacket(ipList, network)
             }
@@ -550,6 +597,20 @@ class LanLinkProvider(private val context: Context) : BaseLinkProvider() {
             return
         }
 
+        val localIps = ArrayList<InetAddress>()
+        for (ip in ipList) {
+            if (TailscaleManager.shouldRelay(ip)) {
+                if (!TailscaleManager.sendUdp(ip.hostAddress ?: "", MIN_PORT, bytes)) {
+                    Log.e("LanLinkProvider", "Sending UDP identity packet over Tailscale failed for $ip")
+                }
+            } else {
+                localIps.add(ip)
+            }
+        }
+        if (localIps.isEmpty()) {
+            return
+        }
+
         var socket: DatagramSocket? = null
         try {
             socket = DatagramSocket()
@@ -569,7 +630,7 @@ class LanLinkProvider(private val context: Context) : BaseLinkProvider() {
             return
         }
 
-        for (ip in ipList) {
+        for (ip in localIps) {
             try {
                 socket.send(DatagramPacket(bytes, bytes.size, ip, MIN_PORT))
                 //Log.i("KDE/LanLinkProvider","Udp identity packet sent to address "+client);
@@ -590,6 +651,8 @@ class LanLinkProvider(private val context: Context) : BaseLinkProvider() {
 
         setupUdpListener()
         setupTcpListener()
+        TailscaleManager.setLocalTcpPort(tcpServer?.localPort)
+        TailscaleManager.setUdpReceiver { sender, data -> handleTailnetDatagram(sender, data) }
 
         synchronized(mdnsDiscovery) {
             mdnsDiscovery.startDiscovering()
@@ -625,6 +688,7 @@ class LanLinkProvider(private val context: Context) : BaseLinkProvider() {
         if (isStopped) return
         setupUdpListener()
         setupTcpListener()
+        TailscaleManager.setLocalTcpPort(tcpServer?.localPort)
 
         broadcastUdpIdentityPacket(network)
         synchronized(mdnsDiscovery) {
@@ -650,6 +714,8 @@ class LanLinkProvider(private val context: Context) : BaseLinkProvider() {
         udpServer?.closeSafe()
         tcpServer = null
         udpServer = null
+        TailscaleManager.setUdpReceiver(null)
+        TailscaleManager.setLocalTcpPort(null)
     }
 
     override val name: String = "LanLinkProvider"

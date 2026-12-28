@@ -2,6 +2,7 @@ package org.kde.kdeconnect
 
 import android.os.SystemClock
 import org.kde.kdeconnect.helpers.ThreadHelper
+import org.kde.kdeconnect.tailscale.TailscaleManager
 import java.net.InetAddress
 
 class DeviceHost private constructor(val host: String) {
@@ -21,7 +22,8 @@ class DeviceHost private constructor(val host: String) {
             try {
                 val address = InetAddress.getByName(this.host)
                 val startTime = SystemClock.elapsedRealtime()
-                val pingable = address.isReachable(PING_TIMEOUT)
+                val pingable = (TailscaleManager.isTailnetAddress(address) && TailscaleManager.probe(this.host)) ||
+                    address.isReachable(PING_TIMEOUT)
                 val delayMillis = SystemClock.elapsedRealtime() - startTime
                 val pingResult = PingResult(if (pingable) delayMillis else null)
                 ping = pingResult
